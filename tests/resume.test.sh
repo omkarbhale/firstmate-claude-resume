@@ -222,6 +222,42 @@ assert_eq "subfolder of a second mate's home: resume exits 0" 0 "$?"
 assert_eq "subfolder of a second mate's home: relaunched in that home's root" "\"$H2\"" "$(launched "$S_SUB2" .cwd)"
 assert_eq "a task worktree outside every home is still relaunched where it was recorded" "\"$(wt t-reuse)\"" "$(launched "$S_REUSE" .cwd)"
 
+# --- a session that moved resumes in the folder it started in ---------------------------
+# Claude keeps the transcript under the start folder. A record written from a later
+# resume event names the later folder and a transcript_path built from it.
+S_MV=$(new_uuid) S_MV2=$(new_uuid)
+start_proj="$CLAUDE_CONFIG_DIR/projects/-start-folder"
+mkdir -p "$start_proj"
+make_meta "$H" t-mv "$(placement t-mv w7 w7:t1 w7:p1)"
+make_record "$H" t-mv "$S_MV" "$(wt t-mv)/crates/core/src" w7:p1 '["claude","go"]'
+jq --arg p "$(wt t-mv)/crates/core/src/gone.jsonl" '.transcript_path = $p' "$H/state/t-mv.claude-session" >"$TEST_TMP/r" && mv "$TEST_TMP/r" "$H/state/t-mv.claude-session"
+mkdir -p "$(wt t-mv)"
+printf '%s\n' "$(jq -cn --arg c "$(wt t-mv)" '{type:"user",cwd:$c,message:{role:"user",content:"x"}}')" \
+  "$(jq -cn --arg c "$(wt t-mv)/crates/core/src" '{type:"user",cwd:$c}')" >"$start_proj/$S_MV.jsonl"
+out=$("$FCR" resume --home "$H" --dry-run --only t-mv 2>&1)
+assert_not_contains "a missing transcript_path is found under projects/, not reported gone" "transcript is gone" "$out"
+assert_contains "dry run plans the start folder, not the reported subfolder" "cwd $(wt t-mv);" "$out"
+out=$("$FCR" resume --home "$H" --only t-mv 2>&1)
+assert_eq "moved session: resume exits 0" 0 "$?"
+assert_eq "moved session: relaunched in the folder it started in" "\"$(wt t-mv)\"" "$(launched "$S_MV" .cwd)"
+# A task worker whose recorded folder is inside a firstmate home but whose
+# transcript starts in its own worktree.
+make_meta "$H2" c2 "$(placement c2 w2 w2:t1 w2:p1)"
+make_record "$H2" c2 "$S_MV2" "$H2" w2:p1 '["claude","go"]'
+mkdir -p "$(wt c2)"
+printf '%s\n' "$(jq -cn --arg c "$(wt c2)" '{type:"user",cwd:$c}')" >"$start_proj/$S_MV2.jsonl"
+jq --arg p "$H2/nowhere.jsonl" '.transcript_path = $p' "$H2/state/c2.claude-session" >"$TEST_TMP/r" && mv "$TEST_TMP/r" "$H2/state/c2.claude-session"
+out=$("$FCR" resume --home "$H" --only sm1/c2 2>&1)
+assert_eq "worker recorded inside its second mate's home: resume exits 0" 0 "$?"
+assert_eq "worker recorded inside its second mate's home: relaunched in its worktree" "\"$(wt c2)\"" "$(launched "$S_MV2" .cwd)"
+# No transcript anywhere still skips, as before.
+S_NOTP=$(new_uuid)
+make_meta "$H" t-notp "$(placement t-notp w7 w7:t1 w7:p1)"
+make_record "$H" t-notp "$S_NOTP" "$(wt t-notp)" w7:p1 '["claude","go"]'
+rm -f "$TEST_TMP/transcripts/$S_NOTP.jsonl"
+out=$("$FCR" resume --home "$H" --dry-run --only t-notp 2>&1)
+assert_contains "no transcript anywhere: still skipped as gone" "transcript is gone" "$out"
+
 # --- failures ---------------------------------------------------------------------------
 S_FAIL=$(new_uuid)
 make_meta "$H" t-fail "$(placement t-fail w1 w1:t2 w1:p2)"

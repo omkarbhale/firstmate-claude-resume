@@ -92,6 +92,40 @@ assert_eq "a secondmate in a subfolder of its own home records that home root" "
 (cd "$wt" && FM_TASK_INBOX="$home/state/t1.inbox" claude --model sonnet 'x')
 assert_eq "a task worktree outside any home keeps its reported cwd" "$wt" "$(jq -r .cwd "$record")"
 
+# --- the start folder and the real transcript, not what a resume event reports ---
+# Claude files a session's transcript under the folder it STARTED in. After the
+# session moved, a resume event reports the later folder and a transcript_path
+# built from it, which does not exist.
+start_wt="$TEST_TMP/worktrees/t2"
+later="$start_wt/crates/core/src"
+mkdir -p "$later" "$CLAUDE_CONFIG_DIR/projects/-start-t2"
+sid_mv=$(new_uuid)
+real_tp="$CLAUDE_CONFIG_DIR/projects/-start-t2/$sid_mv.jsonl"
+printf '%s\n' '{"type":"summary"}' "$(jq -cn --arg c "$start_wt" '{type:"user",cwd:$c}')" \
+  "$(jq -cn --arg c "$later" '{type:"user",cwd:$c}')" >"$real_tp"
+(cd "$later" && FM_TASK_INBOX="$home/state/t1.inbox" FAKE_CLAUDE_SESSION_ID="$sid_mv" claude --resume "$sid_mv" --model sonnet 'x')
+assert_eq "a resume reporting a later subfolder records the start folder" "$start_wt" "$(jq -r .cwd "$record")"
+assert_eq "a transcript_path that does not exist is replaced by the real file under projects/" "$real_tp" "$(jq -r .transcript_path "$record")"
+assert_eq "the other fields are unchanged in shape" "task t1 resume $sid_mv" "$(jq -r '"\(.kind) \(.task_id) \(.source) \(.session_id)"' "$record")"
+# A transcript_path that does exist is kept, and its start folder still wins.
+(cd "$later" && FM_TASK_INBOX="$home/state/t1.inbox" FAKE_CLAUDE_SESSION_ID="$sid_mv" FAKE_CLAUDE_TRANSCRIPT="$real_tp" claude --resume "$sid_mv" 'x')
+assert_eq "an existing transcript_path is recorded as given" "$real_tp" "$(jq -r .transcript_path "$record")"
+assert_eq "an existing transcript_path still yields the start folder" "$start_wt" "$(jq -r .cwd "$record")"
+# A task worker whose reported cwd is inside a firstmate home but which started
+# in its own worktree is not turned into the home root.
+mkdir -p "$home/projects/clone"
+(cd "$home/projects/clone" && FM_TASK_INBOX="$home/state/t1.inbox" FAKE_CLAUDE_SESSION_ID="$sid_mv" claude --resume "$sid_mv" 'x')
+assert_eq "a worker reporting a folder inside a home but started in its worktree records the worktree" "$start_wt" "$(jq -r .cwd "$record")"
+# A start folder that is itself inside a home still becomes that home's root.
+sid_in=$(new_uuid)
+printf '%s\n' "$(jq -cn --arg c "$home/projects/clone" '{type:"user",cwd:$c}')" >"$CLAUDE_CONFIG_DIR/projects/-start-t2/$sid_in.jsonl"
+(cd "$wt" && FM_TASK_INBOX="$home/state/t1.inbox" FAKE_CLAUDE_SESSION_ID="$sid_in" claude --resume "$sid_in" 'x')
+assert_eq "a start folder inside a home is recorded as that home's root" "$home" "$(jq -r .cwd "$record")"
+# No transcript anywhere: the reported cwd and path are recorded as given.
+sid_none=$(new_uuid)
+(cd "$wt" && FM_TASK_INBOX="$home/state/t1.inbox" FAKE_CLAUDE_SESSION_ID="$sid_none" claude --model sonnet 'x')
+assert_eq "without a transcript the reported cwd and path are kept" "$wt $wt/$sid_none.jsonl" "$(jq -r '"\(.cwd) \(.transcript_path)"' "$record")"
+
 # --- the credential denylist ----------------------------------------------------
 # Every name below is credential-like and must never reach the record; every
 # name in the second group looks close but is an ordinary setting and is kept.

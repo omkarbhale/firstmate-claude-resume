@@ -23,6 +23,16 @@
 # home's root instead (the nearest ancestor with bin/fm-lock.sh and bin/fm-spawn.sh).
 # A cwd outside any home, such as a task worktree, is recorded as reported.
 #
+# Which folder and transcript: a resume event can report a later folder than the
+# one the session started in (and a transcript_path built from it), while Claude
+# keeps the real transcript under the start folder's projects/ directory. So the
+# recorded cwd is the cwd of the first transcript entry that carries one (the
+# start folder), and a transcript_path that does not exist is replaced by
+# <session-id>.jsonl found under <config dir>/projects/. The home-root rule above
+# then applies to that start folder, so a task worker started in its own worktree
+# is never turned into a home root. Without a readable transcript (a fresh
+# startup) the reported cwd and path are recorded as given.
+#
 # What it records: the session id, cwd, source event, transcript path, the
 # Herdr session/workspace/tab/pane from the HERDR_* variables, a capture time,
 # the exact launch argv of the owning `claude` process (read from /proc by
@@ -150,8 +160,31 @@ fcr_hook_home_root() {
   return 1
 }
 
+# fcr_hook_find_transcript <session-id> <recorded-path>: print the session's
+# transcript: the recorded path when that file exists, otherwise
+# <session-id>.jsonl under the Claude config dir's projects/ (Claude files a
+# transcript under the folder the session STARTED in, but a resume event can
+# report a later folder and a path built from it). Fails when there is none.
+fcr_hook_find_transcript() {
+  local sid=$1 path=$2 f
+  if [ -n "$path" ] && [ -f "$path" ]; then printf '%s' "$path"; return 0; fi
+  for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$sid.jsonl"; do
+    if [ -f "$f" ]; then printf '%s' "$f"; return 0; fi
+  done
+  return 1
+}
+
+# fcr_hook_start_dir <transcript>: print the cwd of the first transcript entry
+# that carries one, the folder the session started in, or fail.
+fcr_hook_start_dir() {
+  local dir
+  dir=$(jq -rn 'first(inputs | select((.cwd | type) == "string" and .cwd != "") | .cwd) // empty' <"$1" 2>/dev/null) || dir=''
+  [ -n "$dir" ] || return 1
+  printf '%s' "$dir"
+}
+
 fcr_hook_main() {
-  local input='' session_id cwd source transcript inbox state task_id target kind root
+  local input='' reported_cwd found start session_id cwd source transcript inbox state task_id target kind root
   local claude_pid argv_json env_rec env_json withheld_json herdr_session tmp now_iso now_epoch previous
 
   IFS= read -r -d '' -t 5 input || true
@@ -164,6 +197,21 @@ fcr_hook_main() {
   transcript=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null) || return 0
   [ -n "$session_id" ] || { fcr_hook_debug "skip: no session_id"; return 0; }
   [ -n "$cwd" ] || cwd=$PWD
+
+  # A resume event can report a later folder, and a transcript path built from
+  # it, than the folder the session started in. The resume folder is the start
+  # folder and the transcript is the real file, when they can be found.
+  reported_cwd=$cwd
+  if found=$(fcr_hook_find_transcript "$session_id" "$transcript"); then
+    if [ "$found" != "$transcript" ]; then
+      fcr_hook_debug "transcript_path ${transcript:-<none>} is missing; using $found"
+      transcript=$found
+    fi
+    if start=$(fcr_hook_start_dir "$transcript") && [ "$start" != "$cwd" ]; then
+      fcr_hook_debug "reported cwd $cwd is not the start folder; recording $start"
+      cwd=$start
+    fi
+  fi
 
   inbox=${FM_TASK_INBOX:-}
   if [ -n "$inbox" ]; then
@@ -178,8 +226,8 @@ fcr_hook_main() {
       fcr_hook_debug "cwd $cwd is inside the firstmate home $root; recording the home root"
       cwd=$root
     fi
-  elif [ -f "$cwd/bin/fm-lock.sh" ] && [ -f "$cwd/bin/fm-spawn.sh" ]; then
-    state="$cwd/state"
+  elif [ -f "$reported_cwd/bin/fm-lock.sh" ] && [ -f "$reported_cwd/bin/fm-spawn.sh" ]; then
+    state="$reported_cwd/state"
     task_id=''
     if [ ! -d "$state" ]; then
       (umask 022 && mkdir -p "$state") 2>/dev/null || return 0
@@ -187,7 +235,7 @@ fcr_hook_main() {
     target="$state/.primary-claude-session"
     kind=primary
   else
-    fcr_hook_debug "skip: not a firstmate session (cwd=$cwd)"
+    fcr_hook_debug "skip: not a firstmate session (cwd=$reported_cwd)"
     return 0
   fi
 

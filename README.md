@@ -16,7 +16,11 @@ It adds one Claude `SessionStart` hook that records each session id, plus a comm
   For the primary firstmate session, started in a firstmate home root, it writes `<home>/state/.primary-claude-session`.
   The record holds the exact session id from Claude itself, so there is no guessing from transcript folders or timestamps.
   The recorded cwd is the home root: a session that reports a subfolder of its firstmate home (say, a project clone it is reading) is recorded at that home's root, because Claude only loads a home's `.claude/` hooks, commands and skills from there.
-  A cwd outside every home, such as a task's own worktree, is recorded as reported.
+  A cwd outside every home, such as a task's own worktree, is recorded as it is.
+  The folder is the one the session started in, not the one Claude reports on a later event: after a session moves (a task worker into a `crates/<crate>/src` subfolder of its worktree, a second mate into the main home), a `resume` event reports the later folder, while Claude keeps the real transcript under the start folder's `projects/` directory.
+  So when the transcript can be read, the recorded cwd is the `cwd` of its first entry that carries one, and the home-root rule above applies to that start folder, so a task worker started in its worktree is never turned into a home root.
+  When the `transcript_path` Claude reports does not exist, the recorder uses `<session-id>.jsonl` found under `<config dir>/projects/` (`$CLAUDE_CONFIG_DIR`, else `~/.claude`) and records that path.
+  Without a readable transcript, such as a fresh startup, the reported cwd and path are recorded as given.
   It also holds the cwd, the Herdr session, workspace, tab and pane, the exact launch argv read from `/proc`, the session's whole launch environment minus credential-like names (see [The launch environment](#the-launch-environment)), and the last 10 session ids the record named before.
   A session that Claude's daemon hosts in the background (`claude daemon`, whose tree is `claude bg-pty-host ... -- <claude binary> ...`) is recorded as the session itself: the nearest `claude` ancestor, which may be the versioned binary `.../claude/versions/<x.y.z>`, and never the `bg-pty-host` wrapper.
   Its recorded argv names plain `claude`, so the record survives a Claude update.
@@ -25,7 +29,9 @@ It adds one Claude `SessionStart` hook that records each session id, plus a comm
   It ignores `claude -p` runs and Claude processes started from inside another Claude session (`CLAUDECODE=1`), so a helper never overwrites its task's record.
 - **Resume.** `fcr resume` walks a firstmate home and every second mate home it records.
   For each Claude task it reports one of three outcomes: `alive` (a live interactive `claude`, including a daemon-hosted background session, already runs that session or task, so nothing is doubled), `resumed`, or `skip` with the reason.
-  Each session restarts in its recorded folder (a record that holds a subfolder of a walked home, written before the recorder fixed this, restarts at that home's root) with its recorded argv and environment.
+  Each session restarts in the folder it started in, read from its transcript the same way (so a record written with a later folder, or with a transcript path that does not exist, still resumes correctly; the transcript is looked up under `<config dir>/projects/` when the recorded path is missing), with its recorded argv and environment.
+  Without a readable transcript it restarts in the recorded folder, and a folder that is a subfolder of a walked home restarts at that home's root; a start folder outside every walked home, such as a task worktree, is used as it is.
+  A session whose transcript cannot be found at all is reported `skip` with `transcript is gone`.
   The original prompt and any old `--resume`, `--session-id`, `--continue` or `--fork-session` are dropped, and `--resume <id>` is added.
   A session that was working when it stopped, or was idle but waiting on a background job of its own, also gets a short restart note as its first message; a plainly idle one comes back without it and waits (see [The restart note](#the-restart-note)).
   The recorded pane is reused when it still exists and holds only a shell.

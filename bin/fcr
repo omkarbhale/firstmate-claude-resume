@@ -492,6 +492,45 @@ fcr_home_root() {
   printf '%s' "$dir"
 }
 
+# fcr_find_transcript <session-id> <recorded-path> [<config-dir>]: print the
+# session's transcript: the recorded path when that file exists, otherwise
+# <session-id>.jsonl under <config dir>/projects/ (the process's, then the
+# record's own CLAUDE_CONFIG_DIR). Claude files a transcript under the folder the
+# session STARTED in, which an older record may not name. Fails when none exists.
+fcr_find_transcript() {
+  local sid=$1 path=$2 extra=${3:-} dir f
+  if [ -n "$path" ] && [ -f "$path" ]; then printf '%s' "$path"; return 0; fi
+  for dir in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$extra"; do
+    [ -n "$dir" ] || continue
+    for f in "$dir"/projects/*/"$sid.jsonl"; do
+      if [ -f "$f" ]; then printf '%s' "$f"; return 0; fi
+    done
+  done
+  return 1
+}
+
+# fcr_resolve_session <record-json>: set R_CWD and R_TRANSCRIPT for a session
+# record. R_CWD is the folder the session started in (the cwd of the first
+# transcript entry that carries one) when the transcript can be read, else the
+# recorded cwd; a start folder inside a walked firstmate home becomes that home's
+# root (fcr_home_root). R_TRANSCRIPT is the recorded path, or the file found
+# under the config dir's projects/ when that path is missing, or the recorded
+# path (possibly empty) when nothing is found.
+fcr_resolve_session() {
+  local rec=$1 sid path cdir start
+  sid=$(printf '%s' "$rec" | jq -r '.session_id // empty')
+  path=$(printf '%s' "$rec" | jq -r '.transcript_path // empty')
+  cdir=$(printf '%s' "$rec" | jq -r '.env.CLAUDE_CONFIG_DIR // empty')
+  R_CWD=$(printf '%s' "$rec" | jq -r '.cwd // empty')
+  R_TRANSCRIPT=$path
+  if path=$(fcr_find_transcript "$sid" "$path" "$cdir"); then
+    R_TRANSCRIPT=$path
+    start=$(jq -rn 'first(inputs | select((.cwd | type) == "string" and .cwd != "") | .cwd) // empty' <"$path" 2>/dev/null) || start=''
+    [ -z "$start" ] || R_CWD=$start
+  fi
+  R_CWD=$(fcr_home_root "$R_CWD")
+}
+
 fcr_lock_status() {  # <home>
   local home=$1
   [ -x "$home/bin/fm-lock.sh" ] || { printf 'unknown (no bin/fm-lock.sh)'; return 0; }
@@ -765,8 +804,8 @@ fcr_resume() {
       fcr_say alive "$label" "claude pid $pid already running (session $sid)"
       alive=$((alive + 1)); continue
     fi
-    cwd=$(fcr_home_root "$(printf '%s' "$rec" | jq -r '.cwd // empty')")
-    transcript=$(printf '%s' "$rec" | jq -r '.transcript_path // empty')
+    fcr_resolve_session "$rec"
+    cwd=$R_CWD transcript=$R_TRANSCRIPT
     reason=''
     if [ -n "$meta" ] && [ "$(fcr_meta_get "$meta" backend)" != herdr ]; then
       reason="backend '$(fcr_meta_get "$meta" backend)' is not herdr (Herdr only)"
@@ -808,7 +847,8 @@ fcr_resume() {
     label=${T_LABEL[i]} kind=${T_KIND[i]} meta=${T_META[i]} record=${T_RECORD[i]} inbox=${T_INBOX[i]}
     rec=$(jq -c . "$record")
     sid=$(printf '%s' "$rec" | jq -r '.session_id')
-    cwd=$(fcr_home_root "$(printf '%s' "$rec" | jq -r '.cwd')")
+    fcr_resolve_session "$rec"
+    cwd=$R_CWD
     session='' ws='' tab='' pane=''
     if [ -n "$meta" ]; then
       session=$(fcr_meta_get "$meta" herdr_session)
@@ -835,7 +875,7 @@ fcr_resume() {
       always) noted='restart note (--prompt)' ;;
       never) noted='no restart note (--no-prompt)' ;;
       *)
-        transcript=$(printf '%s' "$rec" | jq -r '.transcript_path // empty')
+        transcript=$R_TRANSCRIPT
         turn=$(fcr_turn_state "$transcript")
         case "$turn" in
           working) noted='restart note (was working)' ;;

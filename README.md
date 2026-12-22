@@ -62,6 +62,21 @@ Running it again changes nothing.
 Only sessions started after the install are recorded.
 To cover a fleet that is already running, restart its sessions (or wait for its next clear or compact).
 
+### Updating
+
+An installed fcr keeps itself current, so you do not re-run `install.sh` on every machine.
+Each Claude session start runs the hook, which starts `fcr update --auto` in the background (detached, so the hook never waits).
+At most every 6 hours (`FCR_UPDATE_INTERVAL` seconds) that fetches `bin/fcr` and `bin/fcr-session-hook` from `main` of this public repository, with no credentials, and replaces the installed copies in the directory fcr runs from when they differ.
+Both files are downloaded and checked first, then each is replaced by temp file plus rename, so a session running fcr mid-update never sees a half-written file.
+`settings.json` is never touched.
+Any failure (offline, GitHub unreachable, a bad download) leaves the installed copy as it was and is retried at the next check.
+Outcomes are logged to `${XDG_STATE_HOME:-~/.local/state}/firstmate-claude-resume/update.log`; the last check time is `update-last-check` beside it.
+
+- `fcr update` runs the same update right now, ignoring the rate limit and the opt-out.
+- To turn automatic updates off on a machine: `mkdir -p ~/.config/fcr && touch ~/.config/fcr/no-auto-update` (delete the file to turn them back on).
+- A copy run from a git checkout (`install.sh` next to `bin/`) is never replaced; update that one with `git pull && ./install.sh`.
+- A machine whose installed fcr predates this feature needs one `./install.sh` run to get it; after that it updates itself.
+
 ## After a reboot or a Herdr restart
 
 1. Start or attach Herdr, so the session your fleet ran in is up again.
@@ -195,6 +210,7 @@ Running it again is safe.
 - Herdr only; tasks on another backend are skipped.
 - Linux only, because the recorder reads the launch argv and environment from `/proc`.
 - It does not start anything at boot; you run `fcr resume`.
+- It updates itself from `main` (see Updating), so it trusts that branch; opt out with the `no-auto-update` file.
 - It is not a firstmate fork and changes no firstmate file; it only writes the session records next to firstmate's task records and, when a pane had to be re-created, the four placement keys in that task's meta.
 - It is a stand-in for [kunchenguid/firstmate#7844](https://github.com/kunchenguid/firstmate/issues/7844); retire it if firstmate ships session resume itself.
 

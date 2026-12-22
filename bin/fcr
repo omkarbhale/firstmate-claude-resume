@@ -5,6 +5,7 @@
 # Usage:
 #   fcr resume [--home <dir>] [--only <task-id>|primary] [--dry-run] [--verbose]
 #              [--no-prompt|--prompt] [--close-blank]
+#   fcr update [--auto]
 #   fcr version
 #   fcr help
 #
@@ -88,6 +89,22 @@
 #   FCR_LAUNCH_WAIT    seconds to wait for a resumed claude to appear (default 20)
 #   FCR_STATE_DIR      where launcher scripts are written
 #                      (default: ${XDG_STATE_HOME:-~/.local/state}/firstmate-claude-resume)
+#
+# Updating: `fcr update` fetches bin/fcr and bin/fcr-session-hook from main of
+# github.com/omkarbhale/firstmate-claude-resume (public, no credentials) and
+# replaces the installed copies in the directory fcr runs from, each by temp
+# file plus rename, only when they differ. Both files are downloaded and checked
+# (non-empty, bash syntax, expected markers) before either is replaced, so a
+# failure leaves the installed copy untouched. settings.json is never touched.
+# A copy run from a checkout (install.sh next to bin/) is never replaced.
+# The SessionStart hook runs `fcr update --auto` in the background: it is rate
+# limited (FCR_UPDATE_INTERVAL seconds, default 21600, last check time in
+# <state dir>/update-last-check), skipped when the file
+# ${XDG_CONFIG_HOME:-~/.config}/fcr/no-auto-update exists, and logs every
+# outcome to <state dir>/update.log. Plain `fcr update` ignores both.
+#   FCR_UPDATE_URL     raw file base (default
+#                      https://raw.githubusercontent.com/omkarbhale/firstmate-claude-resume/main)
+#   FCR_UPDATE_INTERVAL  seconds between automatic checks (default 21600)
 #
 # Exit status: 0 when every resumable task is alive or resumed, 1 when any
 # resumable task failed to resume, 2 on usage errors or when Herdr never answers.
@@ -1007,7 +1024,111 @@ fcr_resume() {
   [ "$failed" = 0 ]
 }
 
+# --- update ---------------------------------------------------------------------
+
+fcr_update_state_dir() { printf '%s' "${FCR_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate-claude-resume}"; }
+
+fcr_update_log() {  # <message>: append to update.log, keeping it short
+  local dir log
+  dir=$(fcr_update_state_dir)
+  log="$dir/update.log"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  printf '%s fcr update: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$log" 2>/dev/null || return 0
+  if [ "$(wc -l <"$log" 2>/dev/null || echo 0)" -gt 400 ]; then
+    tail -n 200 "$log" >"$log.tmp.$$" 2>/dev/null && mv -f "$log.tmp.$$" "$log" 2>/dev/null
+    rm -f "$log.tmp.$$" 2>/dev/null
+  fi
+  return 0
+}
+
+# fcr_update_fetch <name> <dest>: download <base>/bin/<name> and check it.
+fcr_update_fetch() {
+  local name=$1 dest=$2 base=${FCR_UPDATE_URL:-https://raw.githubusercontent.com/omkarbhale/firstmate-claude-resume/main} marker
+  command -v curl >/dev/null 2>&1 || { echo "curl is required"; return 1; }
+  curl -fsSL --connect-timeout 10 --max-time 60 -o "$dest" "$base/bin/$name" 2>/dev/null ||
+    { echo "could not download $base/bin/$name"; return 1; }
+  [ -s "$dest" ] || { echo "downloaded $name is empty"; return 1; }
+  [ "$(head -n 1 "$dest")" = '#!/usr/bin/env bash' ] || { echo "downloaded $name is not a bash script"; return 1; }
+  bash -n "$dest" 2>/dev/null || { echo "downloaded $name has a syntax error"; return 1; }
+  case "$name" in fcr) marker='FCR_VERSION=' ;; *) marker='fcr_hook_main' ;; esac
+  grep -q "$marker" "$dest" || { echo "downloaded $name is not the expected file"; return 1; }
+}
+
+# fcr_update <auto|manual>: 0 when current or updated, 1 on failure, 3 when
+# skipped (automatic only: opted out, rate limited, or another update running).
+fcr_update() {
+  local mode=$1 self dir state last now interval name tmpdir lock changed=() rc=0 msg
+  self=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null) || self=${BASH_SOURCE[0]}
+  dir=${self%/*}
+  state=$(fcr_update_state_dir)
+  if [ -e "$dir/../install.sh" ]; then
+    [ "$mode" = auto ] || echo "fcr update: $dir is a checkout, not an installed copy; run install.sh from it instead" >&2
+    [ "$mode" = auto ] && return 3
+    return 1
+  fi
+  if [ "$mode" = auto ]; then
+    [ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/fcr/no-auto-update" ] || return 3
+    interval=${FCR_UPDATE_INTERVAL:-21600}
+    case "$interval" in ''|*[!0-9]*) interval=21600 ;; esac
+    now=$(date +%s)
+    last=$(cat "$state/update-last-check" 2>/dev/null)
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    [ $((now - last)) -ge "$interval" ] || return 3
+    mkdir -p "$state" 2>/dev/null && printf '%s\n' "$now" >"$state/update-last-check" 2>/dev/null
+  fi
+  mkdir -p "$state" 2>/dev/null
+  lock="$state/update.lock"
+  if ! mkdir "$lock" 2>/dev/null; then
+    # A lock older than 10 minutes belongs to a dead run.
+    if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rmdir "$lock" 2>/dev/null; mkdir "$lock" 2>/dev/null || return 3
+    else [ "$mode" = auto ] || echo "fcr update: another update is running" >&2; return 3; fi
+  fi
+  tmpdir=$(mktemp -d "$dir/.fcr-update.XXXXXX" 2>/dev/null) || {
+    rmdir "$lock" 2>/dev/null
+    msg="cannot write to $dir"; fcr_update_log "failed: $msg"; echo "fcr update: $msg" >&2; return 1; }
+  for name in fcr fcr-session-hook; do
+    if ! msg=$(fcr_update_fetch "$name" "$tmpdir/$name"); then rc=1; break; fi
+    if ! cmp -s "$tmpdir/$name" "$dir/$name"; then changed+=("$name"); fi
+  done
+  if [ "$rc" = 0 ]; then
+    for name in ${changed[@]+"${changed[@]}"}; do
+      if chmod 755 "$tmpdir/$name" 2>/dev/null && mv -f "$tmpdir/$name" "$dir/$name" 2>/dev/null; then :
+      else rc=1; msg="could not replace $dir/$name"; break; fi
+    done
+  fi
+  rm -rf "$tmpdir" 2>/dev/null
+  rmdir "$lock" 2>/dev/null
+  if [ "$rc" != 0 ]; then
+    fcr_update_log "failed: $msg (installed copy kept; retried at the next check)"
+    echo "fcr update: $msg" >&2
+    return 1
+  fi
+  if [ "${#changed[@]}" -gt 0 ]; then
+    fcr_update_log "updated ${changed[*]} in $dir"
+    echo "fcr update: updated ${changed[*]} in $dir"
+  else
+    fcr_update_log "already up to date"
+    echo "fcr update: already up to date"
+  fi
+  return 0
+}
+
+fcr_update_cmd() {
+  local mode=manual rc
+  case "${1:-}" in
+    '') ;;
+    --auto) mode=auto ;;
+    -h|--help) fcr_help; return 0 ;;
+    *) fcr_usage >&2; fcr_die "unknown argument: $1" ;;
+  esac
+  fcr_update "$mode"
+  rc=$?
+  [ "$rc" != 3 ] || { [ "$mode" = auto ] && return 0; return 1; }
+  return "$rc"
+}
+
 case "${1:-}" in
+  update) shift; fcr_update_cmd "$@" || exit 1; exit 0 ;;
   resume) shift; fcr_resume "$@" || exit 1 ;;
   version|--version|-V) printf 'fcr %s\n' "$FCR_VERSION" ;;
   help|-h|--help) fcr_help ;;

@@ -15,6 +15,12 @@
 # before it is rewritten, and is only rewritten when the entry is missing or
 # different, so rerunning is safe. An entry from an earlier install in another
 # bin dir is replaced, never duplicated.
+#
+# An installed fcr then keeps itself current: the SessionStart hook starts
+# `fcr update --auto` in the background (at most every 6 hours), which replaces
+# bin/fcr and bin/fcr-session-hook from main on GitHub. Run `fcr update` to do
+# it now. Turn it off on a machine with: mkdir -p ~/.config/fcr && touch
+# ~/.config/fcr/no-auto-update
 set -euo pipefail
 
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -29,7 +35,7 @@ while [ "$#" -gt 0 ]; do
     --bin-dir=*) bin_dir=${1#*=}; shift ;;
     --config-dir) [ "$#" -ge 2 ] || fcr_settings_die "--config-dir needs a directory"; config_dirs+=("$2"); shift 2 ;;
     --config-dir=*) config_dirs+=("${1#*=}"); shift ;;
-    -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) fcr_settings_die "unknown argument: $1 (see --help)" ;;
   esac
 done

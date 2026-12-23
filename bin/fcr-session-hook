@@ -56,7 +56,11 @@
 # the process tree is not used, because a Herdr server started from inside a
 # Claude session puts every pane under that session.
 #
-# It must never fail or slow a session: no network, no output, exit 0 always.
+# Self-update: after recording, it starts `fcr update --auto` detached in the
+# background (rate limited and opt-out aware, see `fcr help`), so the hook itself
+# does no network work, prints nothing and never waits.
+#
+# It must never fail or slow a session: no output, exit 0 always.
 # Set FCR_HOOK_DEBUG=<file> to append a one-line reason when it records or skips.
 set -u
 
@@ -321,5 +325,22 @@ fcr_hook_main() {
   fcr_hook_debug "recorded $kind ${task_id:-primary} session=$session_id source=$source -> $target"
 }
 
+# fcr_hook_autoupdate: start `fcr update --auto` detached, so the hook returns
+# at once whatever the network does. fcr itself applies the rate limit and the
+# opt-out file, and logs the outcome.
+fcr_hook_autoupdate() {
+  local self dir
+  self=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null) || return 0
+  dir=${self%/*}
+  [ -x "$dir/fcr" ] || return 0
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$dir/fcr" update --auto </dev/null >/dev/null 2>&1 &
+  else
+    nohup "$dir/fcr" update --auto </dev/null >/dev/null 2>&1 &
+  fi
+  disown 2>/dev/null || true
+}
+
 fcr_hook_main >/dev/null 2>&1 || true
+fcr_hook_autoupdate >/dev/null 2>&1 || true
 exit 0

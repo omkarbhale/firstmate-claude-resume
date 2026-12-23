@@ -36,6 +36,8 @@ cp "$ROOT/tests/stubs/claude" "$ROOT/tests/stubs/herdr" "$TEST_TMP/bin/"
 export PATH="$TEST_TMP/bin:$PATH"
 export FAKE_HERDR_DIR="$TEST_TMP/herdr"
 export FAKE_HERDR_SESSION=fm-test
+# Never reach GitHub: the self-update fetches from a dead local path unless a test points it elsewhere.
+export FCR_UPDATE_URL="file://$TEST_TMP/no-such-remote"
 export FCR_HERDR_WAIT=2 FCR_LAUNCH_WAIT=5
 mkdir -p "$FAKE_HERDR_DIR"
 
